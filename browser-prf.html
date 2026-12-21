@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>LAB TEST e29 — PRF comparison</title>
+<style>
+body{font:16px system-ui,sans-serif;max-width:48rem;margin:3rem auto;padding:0 1rem;line-height:1.5;color:#18202b}
+label{display:block;margin:1.2rem 0} button{font:inherit;padding:.7rem 1.1rem} pre{white-space:pre-wrap;background:#eef2f6;padding:1rem}
+</style>
+</head>
+<body>
+<h1>LAB TEST e29</h1>
+<p>PRF comparison only — not a sign-in or production authentication page.</p>
+<p>Choose the lab’s credential ID and Mac baseline files. They stay in this page; no file or PRF output is uploaded. The browser and OS handle WebAuthn.</p>
+<label>Credential ID (cred.id): <input id="idFile" type="file"></label>
+<label>Mac baseline (prf-local.json): <input id="baselineFile" type="file" accept=".json,application/json"></label>
+<button id="run" disabled>Run assertion</button>
+<pre id="status" role="status">Choose both lab files.</pre>
+<p>Select the LAB TEST e29 passkey in the system prompt. An iPhone result requires using the phone, not Touch ID on this Mac. A missing PRF result is not a match.</p>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let idBytes = null, baseline = null, salts = null, busy = false;
+const envOK = window.isSecureContext && location.hostname === "dlebee.github.io" && !!window.PublicKeyCredential && !!navigator.credentials && !!crypto.subtle;
+function update() { $("run").disabled = !(envOK && idBytes && baseline && salts && !busy); }
+async function hash(bytes) { return new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)); }
+function prefix(bytes) { return Array.from(bytes.slice(0, 8), b => b.toString(16).padStart(2, "0")).join(""); }
+async function prepare() {
+  if (!envOK) { $("status").textContent = "Open this page on https://dlebee.github.io in a WebAuthn-capable browser."; return; }
+  const enc = new TextEncoder();
+  salts = await Promise.all(["salt A", "salt B"].map(s => hash(enc.encode("LAB TEST e29 " + s))));
+  update();
+}
+$("idFile").addEventListener("change", async e => {
+  idBytes = null; update();
+  try {
+    const file = e.target.files[0]; if (!file) return;
+    const data = await file.arrayBuffer();
+    if (!data.byteLength || data.byteLength > 1024) throw new Error("invalid");
+    idBytes = new Uint8Array(data); $("status").textContent = "Credential ID loaded locally.";
+  } catch (_) { $("status").textContent = "Could not read a valid credential ID file."; }
+  update();
+});
+$("baselineFile").addEventListener("change", async e => {
+  baseline = null; update();
+  try {
+    const file = e.target.files[0]; if (!file) return;
+    const value = JSON.parse(await file.text());
+    if (typeof value.a !== "string" || typeof value.b !== "string" || !/^[0-9a-f]{16}$/i.test(value.a) || !/^[0-9a-f]{16}$/i.test(value.b)) throw new Error("invalid");
+    baseline = {a: value.a.toLowerCase(), b: value.b.toLowerCase()}; $("status").textContent = "Baseline loaded locally.";
+  } catch (_) { $("status").textContent = "Could not read a valid lab baseline."; }
+  update();
+});
+$("run").addEventListener("click", async () => {
+  if (!envOK || !idBytes || !baseline || !salts || busy) return;
+  busy = true; update(); $("status").textContent = "Waiting for the system passkey prompt...";
+  const expectedId = idBytes.slice(), expected = {...baseline}, inputs = salts;
+  try {
+    const assertion = await navigator.credentials.get({publicKey: {
+      challenge: crypto.getRandomValues(new Uint8Array(32)), rpId: "dlebee.github.io", timeout: 120000,
+      userVerification: "required", allowCredentials: [{type: "public-key", id: expectedId}],
+      extensions: {prf: {eval: {first: inputs[0], second: inputs[1]}}}
+    }});
+    if (!assertion) throw new Error("No assertion");
+    const returnedId = new Uint8Array(assertion.rawId);
+    if (returnedId.length !== expectedId.length || !returnedId.every((v, i) => v === expectedId[i])) {
+      $("status").textContent = "Credential ID differs; results are not comparable."; return;
+    }
+    const result = assertion.getClientExtensionResults().prf?.results;
+    if (!result?.first) { $("status").textContent = "No PRF output returned. This path cannot be compared."; return; }
+    const a = prefix(await hash(result.first));
+    const b = result.second ? prefix(await hash(result.second)) : null;
+    $("status").textContent = "Credential ID: MATCH\nSalt A: " + (a === expected.a ? "MATCH" : "DIFFER") + "\nSalt B: " + (b === null ? "UNAVAILABLE" : b === expected.b ? "MATCH" : "DIFFER") + "\nCompared SHA-256 prefixes only. Verify which device you used.";
+  } catch (e) {
+    $("status").textContent = "Assertion failed or was canceled: " + (e?.name || "Error");
+  } finally { busy = false; update(); }
+});
+prepare().catch(() => { $("status").textContent = "Unable to initialize the test."; });
+</script>
+</body>
+</html>
